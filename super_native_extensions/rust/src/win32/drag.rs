@@ -4,14 +4,13 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use irondash_engine_context::EngineContext;
 use irondash_message_channel::{Late, Value};
 use irondash_run_loop::RunLoop;
 use windows::{
     core::implement,
     Win32::{
         Foundation::{
-            BOOL, COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND,
+            BOOL, COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
             POINT, SIZE, S_OK,
         },
         System::{
@@ -49,7 +48,6 @@ struct DragSession {
 
 pub struct PlatformDragContext {
     id: PlatformDragContextId,
-    _view: HWND,
     delegate: Weak<dyn PlatformDragContextDelegate>,
     weak_self: Late<Weak<Self>>,
     current_session: RefCell<Option<DragSession>>,
@@ -123,14 +121,15 @@ impl IDropSource_Impl for DropSource {
 impl PlatformDragContext {
     pub fn new(
         id: PlatformDragContextId,
-        engine_handle: i64,
+        _engine_handle: i64,
         delegate: Weak<dyn PlatformDragContextDelegate>,
     ) -> NativeExtensionsResult<Self> {
-        let view = EngineContext::get()?.get_flutter_view(engine_handle)?;
+        // DoDragDrop uses the data object and drop source, never an HWND.
+        // Looking up the implicit view here fails on a multi-view engine
+        // even when the window under the pointer is alive (Trax #8505).
 
         Ok(Self {
             id,
-            _view: HWND(view),
             delegate,
             weak_self: Late::new(),
             current_session: RefCell::new(None),
@@ -277,5 +276,25 @@ impl PlatformDragContext {
             }
         }
         Err(NativeExtensionsError::DragSessionNotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drag_manager::DragManager;
+    use irondash_message_channel::IsolateId;
+
+    #[test]
+    fn drag_source_needs_no_implicit_view() {
+        // No engine or implicit HWND exists in this process. A multi-view
+        // engine likewise has no view 0, even after a real window is visible.
+        for handle in [0, 42] {
+            let context =
+                PlatformDragContext::new(IsolateId(1), handle, Weak::<DragManager>::new())
+                    .expect("creating an OLE drag source must not look up a view");
+            assert!(!context.is_dragging_active());
+            assert!(context.get_local_data().is_none());
+        }
     }
 }
